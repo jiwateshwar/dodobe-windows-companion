@@ -7,8 +7,10 @@ out a change of settings.
 """
 
 import logging
+import os
 from dataclasses import dataclass
 
+import config
 import winnet
 from config import Config, Drive, removed
 
@@ -71,6 +73,13 @@ def apply(old: Config, new: Config, password: str | None) -> list[DriveState]:
         if password is None:
             raise winnet.NetError(winnet.ERROR_LOGON_FAILURE)
         sign_out(new.host)
+        if old.host and old.host.lower() != new.host.lower():  # the box moved: the old address's logins go
+            sign_out(old.host)
+            for forget_old in (winnet.delete_credential, winnet.delete_studio_login):
+                try:
+                    forget_old(old.host)
+                except winnet.NetError:
+                    pass
         winnet.save_credential(new.host, new.username, password)
         winnet.save_studio_login(new.host, new.username, password)  # for restart and shut-down
         log.info("saved the network login %s for %s", new.username, new.host)
@@ -121,3 +130,20 @@ def forget(cfg: Config) -> None:
         winnet.delete_studio_login(cfg.host)
     except winnet.NetError as exc:
         log.warning("couldn't remove the saved login: %s", exc)
+
+
+def survey(host: str, username: str, password: str | None) -> list[config.Folder]:
+    """The box's network folders as this login sees them: which it may open, and which is the
+    dumpsite (the one with a "Drop here" folder)."""
+    out = []
+    for name, remark in find_shares(host, username, password):
+        root = rf"\\{host}\{name}"
+        try:
+            with os.scandir(root) as it:
+                next(it, None)
+            can_open = True
+        except OSError:
+            can_open = False
+        drop = can_open and os.path.isdir(os.path.join(root, "Drop here"))
+        out.append(config.Folder(name, remark, can_open, drop))
+    return out

@@ -78,16 +78,53 @@ For waking to work:
 - **The box must be on a network cable, on the same network as the PC.** Wi-Fi can't be woken this way,
   and routers don't pass the broadcast between networks.
 
-## Using it
+## Using it: it sets itself up
 
-On first run the Settings window opens:
+On first run the Settings window opens and looks for the box at once. Type your **Dodobe name** and
+**password** and press **Connect**. The companion fills in everything else:
 
-- **Address**: `dodobe` (or `dodobe.local`, or the box's IP address). **Homepage** is blank for
-  `http://<address>`.
-- **Dodobe name** and **password**.
-- **Find folders** lists the box's visible network folders. Tick the ones you want and choose their
-  letters. Use **A hidden folder by name** for a share set to "not visible".
-- **Save** maps them.
+- **The box**, local network first (below), shown as "Found dodobe on this network: dodobe.local
+  (192.168.0.246)". If there are several, a list lets you pick.
+- **Your drives:** it signs in, lists the box's network folders, and tries to open each one. Every
+  folder your login may open is ticked, on its usual letter where that's free (L: Library, M: Dumpsite,
+  S: By species, P: Pool; otherwise from Z down). Folders it can't open are listed but not ticked.
+- **The dumpsite** is the folder with a `Drop here` folder in it, whatever it's called.
+- **The homepage** is the box's address. **The network card (MAC)** is learned while the box is on.
+
+You can change any of it before or after: untick folders, pick other letters, or open **Advanced**
+(address, homepage, dumpsite folder, network card, a hidden folder by name). Typing an address there
+turns off following the box by itself.
+
+### Finding the box: the local network first, the tailnet only if it isn't here
+
+On this network the companion asks over mDNS for the hosts announcing Samba (the box's Avahi does)
+and for `dodobe.local`. It also tries the PC's own resolver, and does a quick sweep of the PC's
+networks (each a /24) for anything answering on port 80, for networks where multicast is blocked.
+
+A candidate counts only if it answers like Dodobe's gateway: `/healthz` says `ok`, and the sign-in
+page is titled "Sign in · dodobe", or a new box sends you to its first-time setup. A NAS, router or
+TV doesn't pass.
+
+Only if no box answers here does it look on the tailnet: the Tailscale app's online peers, and
+MagicDNS. On a PC with Tailscale, plain `dodobe` often resolves to the box's 100.x tailnet address
+even at home. That's why the companion never just uses that name, and why local addresses always win.
+
+The address kept is the box's `.local` name when the PC resolves it to the box, so it keeps working
+if the box's IP changes. Otherwise it's the IP. Over the tailnet it's the MagicDNS name, or the
+Tailscale IP.
+
+### Following the box
+
+- **If the box stops answering** where it was for about a minute, the companion looks for it again.
+  That happens when its address changed, or a laptop left home. It looks on this network first, then
+  the tailnet.
+- **While it reaches the box over the tailnet,** it looks every 10 minutes for the box on this network.
+- **When it finds the same box elsewhere,** it moves everything there: drives on the same letters,
+  saved logins (the old address's are removed), and unfinished uploads. A notification says so.
+- **It never follows to a different box.** "The same box" means the same network card (MAC), or,
+  where that isn't known (over the tailnet), the same name.
+- **Moving needs the saved password** (the one kept for restart and shut-down). Without it, the
+  notification asks you to open Settings and connect.
 
 The tray menu has:
 
@@ -131,12 +168,17 @@ companion/
   uploads_window.py      the Uploads window
   studio.py              restart and shut down through the studio's own form (sign in, post, sign out)
   wol.py                 the wake-on-LAN magic packet
+  discover.py            finding the box: mDNS, the PC's resolver, a /24 sweep, then Tailscale; the Dodobe check
+  mdns.py                a small mDNS client (browse, resolve, reverse), plain sockets
   config.py              settings, validation, drive-letter suggestions (no Windows calls; tested anywhere)
   dodobe-companion.spec  PyInstaller          dodobe-companion.iss  Inno Setup
 tests/test_config.py        python3 tests/test_config.py
 tests/test_features.py      python3 tests/test_features.py (uploads with drops and damage, wake-up, a fake studio)
-tests/windows_smb_test.py   Windows only (CI): maps a real SMB share, and uploads to it with the share
-                            pulled away mid-file
+tests/test_discovery.py     python3 tests/test_discovery.py (mDNS packets, the Dodobe check, local before tailnet,
+                            the folder plan)
+tests/windows_smb_test.py   Windows only (CI): maps a real SMB share, uploads to it with the share pulled
+                            away mid-file, finds a stand-in box on the runner's network and sets itself
+                            up from the login, then follows it to a new address
 ```
 
 ## Building

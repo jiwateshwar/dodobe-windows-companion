@@ -43,6 +43,9 @@ class Config:
     drives: list[Drive] = field(default_factory=list)
     dumpsite: str = DEFAULT_DUMPSITE   # the network folder uploads go to (its "Drop here" folder)
     mac: str = ""                      # the box's network card, for waking it; empty: the one learned
+    auto: bool = True                  # find the box by itself, and follow it to a better address
+    box_name: str = ""                 # which box this is ("dodobe"), so following it never jumps to another
+    via: str = ""                      # how it's reached: "lan", "tailnet" or "" (typed in)
 
     @property
     def homepage(self) -> str:
@@ -117,7 +120,9 @@ def load(path: Path | None = None) -> Config:
               for d in raw.get("drives") or [] if isinstance(d, dict)]
     return Config(host=str(raw.get("host") or DEFAULT_HOST), home_url=str(raw.get("home_url") or ""),
                   username=str(raw.get("username") or ""), drives=drives,
-                  dumpsite=str(raw.get("dumpsite") or DEFAULT_DUMPSITE), mac=str(raw.get("mac") or ""))
+                  dumpsite=str(raw.get("dumpsite") or DEFAULT_DUMPSITE), mac=str(raw.get("mac") or ""),
+                  auto=bool(raw.get("auto", True)), box_name=str(raw.get("box_name") or ""),
+                  via=str(raw.get("via") or ""))
 
 
 def save(cfg: Config, path: Path | None = None) -> None:
@@ -150,3 +155,27 @@ def save_box(box: dict, path: Path | None = None) -> None:
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(box, indent=2), encoding="utf-8")
     os.replace(tmp, path)
+
+
+@dataclass
+class Folder:
+    name: str
+    remark: str
+    can_open: bool
+    dumpsite: bool
+
+
+def plan(folders: list[Folder], taken: set[str]) -> tuple[list[Drive], str | None]:
+    """Drives for every folder the login may open, each on its usual letter where free; and the
+    dumpsite's name (the folder with Drop here, else one called Dumpsite)."""
+    drives, used = [], set(taken)
+    for f in folders:
+        if not f.can_open:
+            continue
+        letter = suggest_letter(f.name, used)
+        if letter:
+            drives.append(Drive(f.name, letter))
+            used.add(letter)
+    dump = next((f.name for f in folders if f.dumpsite), None) or next(
+        (f.name for f in folders if f.can_open and f.name.lower() == "dumpsite"), None)
+    return drives, dump

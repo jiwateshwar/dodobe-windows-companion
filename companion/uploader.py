@@ -233,6 +233,22 @@ class Uploader:
                 self._path(job).unlink(missing_ok=True)
         self.on_change()
 
+    def rehost(self, old_host: str, new_host: str) -> int:
+        """The box is now reached at another address: unfinished uploads go on there (their staging
+        folder is on the same box, so they carry on where they were). Returns how many moved."""
+        old_prefix, moved = "\\\\" + old_host.lower() + "\\", 0
+        with self.lock:
+            for job in self.jobs.values():
+                if job.state not in FINISHED and job.dest_root.lower().startswith(old_prefix):
+                    job.dest_root = "\\\\" + new_host + job.dest_root[len(old_prefix) - 1:]
+                    self._save(job)
+                    moved += 1
+        if moved:
+            log.info("%d upload(s) now go to %s", moved, new_host)
+            self.wake.set()
+            self.on_change()
+        return moved
+
     def snapshot(self) -> list[dict]:
         with self.lock:
             return [{"id": j.id, "name": j.name, "source": j.source, "state": j.state, "message": j.message,

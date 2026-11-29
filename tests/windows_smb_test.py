@@ -147,6 +147,67 @@ winnet.save_studio_login(HOST, user, "pw-ü-1")
 check(winnet.studio_login(HOST) == (user, "pw-ü-1"), "the studio sign-in is saved and read back")
 check(wol.send("00:1a:2b:3c:4d:5e", "127.0.0.1", repeat=1) > 0, "a wake-up packet can be sent")
 
+# ---- setting itself up: find the box on this network, fill in the rest from the login --------------
+import http.server  # noqa: E402
+
+import config  # noqa: E402
+import discover  # noqa: E402
+
+
+class StandIn(http.server.BaseHTTPRequestHandler):
+    """Dodobe's gateway, as far as being recognised goes."""
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        body = {"/healthz": "ok", "/login": "<title>Sign in · dodobe</title>"}.get(self.path)
+        self.send_response(200 if body else 404)
+        data = (body or "").encode()
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+gateway = http.server.ThreadingHTTPServer(("0.0.0.0", 80), StandIn)
+threading.Thread(target=gateway.serve_forever, daemon=True).start()
+own = discover.local_ipv4s()
+print("this PC on its networks:", own, flush=True)
+started = time.monotonic()
+found = discover.find(mac_of=lambda ip: (winnet.box_address(ip) or (None, None))[1], use_tailnet=False)
+print(f"found in {time.monotonic() - started:.1f} s:", found, flush=True)
+gateway.shutdown()
+mine = [f for f in found if f.ip in own]
+check(bool(mine) and mine[0].kind == "lan", "it finds the stand-in Dodobe on this network")
+box = mine[0]
+
+folders = keeper.survey(box.host, user, password)
+print("folders:", folders, flush=True)
+lib = next((f for f in folders if f.name.lower() == share.lower()), None)
+check(lib is not None and lib.can_open, f"the login may open {share}")
+check(lib.dumpsite, f"{share} is recognised as the dumpsite (it has Drop here)")
+drives, dump = config.plan(folders, winnet.used_letters())
+check(dump == share and [d.share for d in drives] == [share], f"the plan: {drives}, dumpsite {dump}")
+
+moved_cfg = Config(host=box.host, username=user, drives=drives, dumpsite=dump, via="lan", box_name=box.name)
+winnet.save_studio_login(HOST, user, password)
+re_up = uploader.Uploader(Path(tempfile.mkdtemp()), online=lambda: True, machine="CI")
+pending = uploader.Job(id="p1", source=str(src_root), name="later", dest_root=dest, machine="CI", created=0.0)
+re_up.jobs[pending.id] = pending
+states = keeper.apply(cfg, moved_cfg, password)  # the box is now reached at another address: everything moves
+print("after the move:", states, flush=True)
+check(all(s.state == keeper.OK for s in states), f"its drives connect at {box.host}")
+d0 = drives[0]
+kind, remote = winnet.mapping(d0.local)
+check(kind == "connected" and remote.lower() == moved_cfg.unc(share).lower(), f"{d0.local} is {remote}")
+check(winnet.credential_user(box.host) == user, "the login is saved for the new address")
+check(winnet.credential_user(HOST) is None and winnet.studio_login(HOST) is None, "and gone for the old one")
+check(winnet.studio_login(box.host) == (user, password), "the studio sign-in moved too")
+check(re_up.rehost(HOST, box.host) == 1 and pending.dest_root.lower() == moved_cfg.unc(share).lower(),
+      "an unfinished upload goes on at the new address")
+keeper.forget(moved_cfg)
+check(winnet.mapping(d0.local)[0] == "free" and winnet.credential_user(box.host) is None, "and forget clears it")
+
 keeper.forget(cfg)
 check(winnet.studio_login(HOST) is None, "forget removes the studio sign-in too")
 check(winnet.mapping(f"{LETTER}:")[0] == "free", "forget disconnects the drive")

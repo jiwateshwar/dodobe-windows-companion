@@ -1,6 +1,7 @@
 # Builds the dodobe companion's Windows installer and tests it on a Windows runner:
-#   1. the logic (settings, uploads, wake-up, studio), then drive mapping and an upload with the
-#      share pulled away mid-file, against a real SMB share on the runner;
+#   1. the logic (settings, uploads, wake-up, studio, discovery), then drive mapping, an upload with
+#      the share pulled away mid-file, and setting itself up (finding a stand-in box on the runner's
+#      network, its folders from the login, moving to a new address), against a real SMB share;
 #   2. the tray app frozen with PyInstaller, packaged with Inno Setup;
 #   3. the installer run silently: files, Start menu, start-at-sign-in entry, the app starting and
 #      staying up; then uninstalled silently, and checked that it all went.
@@ -36,12 +37,14 @@ jobs:
           "COMPANION_APP_VERSION=$v" >> $env:GITHUB_ENV
           Write-Host "version $v"
 
-      - name: Test the settings, uploads, wake-up and studio logic
+      - name: Test the settings, uploads, wake-up, studio and discovery logic
         run: |
           python ..\tests\test_config.py
           if ($LASTEXITCODE -ne 0) { throw "test_config failed" }
           python ..\tests\test_features.py
           if ($LASTEXITCODE -ne 0) { throw "test_features failed" }
+          python ..\tests\test_discovery.py
+          if ($LASTEXITCODE -ne 0) { throw "test_discovery failed" }
 
       - name: Test the drive mapping against a real SMB share
         run: |

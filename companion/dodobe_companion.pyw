@@ -36,6 +36,7 @@ FROZEN = getattr(sys, "frozen", False)
 RESOURCES = Path(getattr(sys, "_MEIPASS", HERE))
 
 import config  # noqa: E402
+import discover  # noqa: E402
 import keeper  # noqa: E402
 import studio  # noqa: E402
 import uploader  # noqa: E402
@@ -48,6 +49,9 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CHECK_OK, CHECK_TROUBLE = 60, 20  # seconds between checks: all well, something to fix
 LEARN_EVERY = 600                 # seconds between looks at the box's network card (for waking it)
 WAKE_WAIT = 300                   # seconds to watch for the box after sending a wake-up
+LOST_AFTER = 3                    # checks in a row without the box before looking for it elsewhere
+FOLLOW_EVERY = 120                # seconds between such looks while it stays lost
+HOME_EVERY = 600                  # seconds between looks for it on this network while reached over the tailnet
 DOTS = {"ok": (46, 204, 113), "some": (241, 196, 15), "bad": (231, 76, 60), "idle": (149, 165, 166)}
 log = logging.getLogger("companion")
 
@@ -82,6 +86,14 @@ def _opener(local: str):
     return lambda: os.startfile(local + "\\")
 
 
+def _mac_of(ip: str) -> str | None:
+    try:
+        got = winnet.box_address(ip)
+        return got[1] if got else None
+    except Exception:
+        return None
+
+
 def alert(text: str) -> None:
     try:
         import ctypes
@@ -106,6 +118,8 @@ class App:
         self.settings = None
         self.uploads_window = None
         self.learned_at = 0.0
+        self.lost = 0                    # checks in a row without the box
+        self.followed_at = 0.0
         self.job_states: dict[str, str] = {}
         self.menu_at = 0.0
         self.uploader = uploader.Uploader(config.data_dir() / "uploads", online=lambda: winnet.reachable(self.cfg.host),
@@ -412,6 +426,61 @@ class App:
         from tkinter import messagebox
         (messagebox.showerror if error else messagebox.showinfo)(TITLE, text, parent=self._dialog_parent())
 
+    # ---- following the box to a better address ---------------------------------------------------
+
+    def keep_following(self) -> None:
+        """From the watcher: if the box stopped answering where it was, or is reached over the
+        tailnet while it may be on this network, look for it again."""
+        cfg = self.cfg
+        if not (cfg.auto and cfg.username):
+            return
+        self.lost = 0 if winnet.reachable(cfg.host, timeout=2) else self.lost + 1
+        since = time.monotonic() - self.followed_at
+        if (self.lost >= LOST_AFTER and since >= FOLLOW_EVERY) or (cfg.via == "tailnet" and since >= HOME_EVERY):
+            self.followed_at = time.monotonic()
+            try:
+                self.follow()
+            except Exception:
+                log.exception("looking for the box again failed")
+
+    def follow(self) -> None:
+        old = self.cfg
+        learned = config.load_box()
+        name = old.box_name or old.host.split(".")[0]
+        found = discover.find(known_name=name, known_mac=learned.get("mac", ""), mac_of=_mac_of,
+                              extra=[x for x in (learned.get("ip"), old.host) if x])
+        same = [f for f in found if f.same_box(name, learned.get("mac"))]
+        if not same:
+            log.info("following: %s not found elsewhere", name)
+            return
+        best = same[0]
+        if best.host.lower() == old.host.lower():
+            return
+        if winnet.reachable(old.host, timeout=2) and not (old.via == "tailnet" and best.kind == "lan"):
+            return  # still fine where it is, and the new place is no better
+        saved = winnet.studio_login(old.host)
+        password = saved[1] if saved and saved[0] == old.username else None
+        where = "on this network" if best.kind == "lan" else "over your tailnet"
+        if password is None:
+            self.notify(f"Dodobe is now reached at {best.host} ({where}). Open Settings and connect to move your "
+                        "drives there.")
+            return
+        new = config.Config(**{**old.__dict__, "host": best.host, "via": best.kind,
+                               "box_name": best.name or old.box_name,
+                               "home_url": "" if old.home_url in ("", f"http://{old.host}") else old.home_url})
+        log.info("following the box from %s to %s (%s)", old.host, best.host, best.kind)
+        with self.lock:
+            states = keeper.apply(old, new, password)
+            config.save(new)
+            self.cfg, self.states, self.lost = new, states, 0
+        if best.mac:
+            config.save_box({"ip": best.ip, "mac": best.mac, "host": best.host})
+        moved = self.uploader.rehost(old.host, new.host)
+        self.refresh()
+        self.notify(f"Dodobe is now reached at {best.host} ({where}). Drives reconnected"
+                    + (f"; {moved} upload{'s' if moved != 1 else ''} carry on there." if moved else "."))
+
+
     # ---- the watcher ---------------------------------------------------------------------------
 
     def watch(self) -> None:
@@ -428,6 +497,7 @@ class App:
                     log.warning("the box refused the saved login: waiting for Settings or Reconnect now")
                 self.refresh()
             self.learn()
+            self.keep_following()
             all_ok = self.states and all(s.state == keeper.OK for s in self.states)
             self.wake.wait(CHECK_OK if all_ok or not self.cfg.configured else CHECK_TROUBLE)
             self.wake.clear()
