@@ -96,23 +96,21 @@ def sign_out(host: str) -> None:
 
 
 def find_shares(host: str, username: str, password: str | None) -> list[tuple[str, str]]:
-    """The box's network folders. Tries with what Windows already has, then signs in with the
-    name and password typed in the settings window."""
+    """The box's network folders, as this Dodobe login sees them. With a password, it signs in to the
+    box with that login first (signing out any other session Windows has there), so what it finds
+    is this person's view, never that of whatever account Windows happened to use. Without one, the
+    login saved for the box is what Windows uses."""
     if not winnet.reachable(host):
         raise winnet.NetError(winnet.ERROR_BAD_NETPATH)
-    try:
-        return winnet.list_shares(host)
-    except winnet.NetError as exc:
-        if not (password and username) or exc.code in winnet.UNREACHABLE:
-            raise
-    ipc = rf"\\{host}\IPC$"
-    try:
-        winnet.connect(None, ipc, username, password, remember=False)
-    except winnet.NetError as exc:
-        if exc.code != winnet.ERROR_SESSION_CREDENTIAL_CONFLICT:
-            raise
-        sign_out(host)  # signed in to the box as someone else: start again with this login
-        winnet.connect(None, ipc, username, password, remember=False)
+    if password and username:
+        ipc = rf"\\{host}\IPC$"
+        try:
+            winnet.connect(None, ipc, username, password, remember=False)
+        except winnet.NetError as exc:
+            if exc.code != winnet.ERROR_SESSION_CREDENTIAL_CONFLICT:
+                raise
+            sign_out(host)  # signed in to the box as someone else: start again with this login
+            winnet.connect(None, ipc, username, password, remember=False)
     return winnet.list_shares(host)
 
 
