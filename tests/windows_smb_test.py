@@ -215,4 +215,19 @@ check(winnet.studio_login(HOST) is None, "forget removes the studio sign-in too"
 check(winnet.mapping(f"{LETTER}:")[0] == "free", "forget disconnects the drive")
 check(remembered(LETTER) is None, "and Windows no longer remembers it")
 check(winnet.credential_user(HOST) is None, "and the saved login is gone")
+# ---- never this PC's own account ---------------------------------------------------------------
+# With no Dodobe login saved for the address, Windows would sign in as this PC's own account, which a
+# Dodobe box doesn't know: it offers a guest session and Windows refuses (error 1272). So nothing is tried.
+check(winnet.credential_user(HOST) is None, "no login is saved for the box now")
+states = keeper.ensure(cfg)
+check(all(s.state == keeper.LOGIN and "No Dodobe login is saved" in s.message for s in states),
+      f"with nothing saved, the drives wait for the password: {states[0].message}")
+check(winnet.mapping(f"{LETTER}:")[0] == "free", "and nothing was connected with this PC's own account")
+try:
+    keeper.find_shares(HOST, user, None)
+    check(False, "finding folders without a password or a saved login is refused")
+except winnet.NetError as exc:
+    check(exc.code == winnet.NEED_PASSWORD, f"finding folders without a password or a saved login is refused: {exc}")
+check("guest" in winnet.explain(winnet.ERROR_SMB_GUEST_LOGON_BLOCKED), "error 1272 is explained")
+check(winnet.ERROR_SMB_GUEST_LOGON_BLOCKED in winnet.BAD_LOGIN, "and stops the retries like a refused login")
 print("all SMB checks passed")

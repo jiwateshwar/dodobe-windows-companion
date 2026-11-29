@@ -44,10 +44,14 @@ ERROR_NO_NET_OR_BAD_PATH = 1203
 ERROR_SESSION_CREDENTIAL_CONFLICT = 1219
 ERROR_NO_NETWORK = 1222
 ERROR_LOGON_FAILURE = 1326
+ERROR_ACCOUNT_DISABLED = 1331
+ERROR_SMB_GUEST_LOGON_BLOCKED = 1272  # the box offered a guest session (it didn't know the name); Windows refuses
+NEED_PASSWORD = 0x20000001            # ours: no Dodobe login saved for this address, so nothing is tried
 ERROR_NOT_CONNECTED = 2250
 ERROR_NOT_FOUND = 1168
 
-BAD_LOGIN = {ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE}
+BAD_LOGIN = {ERROR_INVALID_PASSWORD, ERROR_LOGON_FAILURE, ERROR_SMB_GUEST_LOGON_BLOCKED, ERROR_ACCOUNT_DISABLED,
+             NEED_PASSWORD}
 UNREACHABLE = {ERROR_BAD_NETPATH, ERROR_NO_NET_OR_BAD_PATH, ERROR_NO_NETWORK}
 
 
@@ -93,6 +97,14 @@ class NetError(Exception):
 
 def explain(code: int, what: str = "") -> str:
     """An error code in words a person can act on."""
+    if code == ERROR_SMB_GUEST_LOGON_BLOCKED:
+        return ("The Dodobe box doesn't know this login as a network login, so it offered a guest session, which "
+                "Windows refuses (error 1272). Open Settings and connect with your Dodobe name and password: the "
+                "companion turns your network login on. (In Dodobe: Settings > Network folders.)")
+    if code == ERROR_ACCOUNT_DISABLED:
+        return "Your network login is turned off in Dodobe: ask a Dodobe Admin."
+    if code == NEED_PASSWORD:
+        return f"No Dodobe login is saved for {what or 'the box'} yet: open Settings and enter your password."
     if code in BAD_LOGIN:
         return ("Dodobe didn't accept your name and password. Check them in Settings, and that your network "
                 "login is on (Dodobe: Settings > Network folders).")
@@ -107,7 +119,11 @@ def explain(code: int, what: str = "") -> str:
     if code == ERROR_SESSION_CREDENTIAL_CONFLICT:
         return ("Windows is already connected to the Dodobe box with a different login. Save the settings "
                 "again to sign it out and back in with yours.")
-    return f"{ctypes.FormatError(code).strip()} (error {code})"
+    try:
+        text = ctypes.FormatError(code).strip()
+    except (ValueError, OSError):
+        text = "Windows error"
+    return f"{text} (error {code})"
 
 
 # ---- the network login (Credential Manager) ------------------------------------------------------

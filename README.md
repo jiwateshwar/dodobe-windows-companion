@@ -26,8 +26,22 @@ A small tray app for the Windows PCs around a Dodobe box. It does these things:
   turns red and a notification asks you to re-enter the password in Settings.
 
 The login is the person's **Dodobe name and password**. On the box, Samba maps the name to its
-`dbs-<name>` account (`agent/dodobe_agent.py`, `samba_apply`). The person's network login must be on:
-in Dodobe, go to *Settings > Network folders* (`/account/network`).
+`dbs-<name>` account (`agent/dodobe_agent.py`, `samba_apply`).
+
+That account exists only once Dodobe has turned the person's **network login** on. Signing in to the
+studio with the password does it, and so does *Settings > Network folders* (`/account/network`).
+Someone an Admin just created, or who only ever signs in through Cloudflare Access or Google, has none
+yet. The box then doesn't know the name, and Samba treats the PC as a guest, which Windows 11 refuses:
+*"You can't access this shared folder because your organization's security policies block
+unauthenticated guest access" (error 1272)*.
+
+So **Connect** first signs in to Dodobe with the name and password, over the local network. That
+checks them with Dodobe itself (a wrong one says so plainly) and has Dodobe turn the network login on,
+before any folder is opened. Viewers and the break-glass account have no network login, and Dodobe
+says so.
+
+The companion never lets Windows sign in to the box as the PC's own account. With no Dodobe login
+saved for the box's address, it asks for the password rather than trying.
 
 ## Uploading a folder
 

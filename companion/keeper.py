@@ -31,6 +31,11 @@ def ensure(cfg: Config, password: str | None = None) -> list[DriveState]:
     Without a password, Windows signs in with the credential saved for the box."""
     if not cfg.configured:
         return []
+    if password is None and winnet.credential_user(cfg.host) != cfg.username:
+        # Nothing saved for this address: Windows would sign in with this PC's own account instead,
+        # which the box doesn't know (a guest session, error 1272). Ask for the password instead.
+        msg = winnet.explain(winnet.NEED_PASSWORD, cfg.host)
+        return [DriveState(d, LOGIN, msg) for d in cfg.drives]
     if not winnet.reachable(cfg.host):
         msg = f"{cfg.host} can't be reached"
         return [DriveState(d, OFFLINE, msg) for d in cfg.drives]
@@ -102,6 +107,8 @@ def find_shares(host: str, username: str, password: str | None) -> list[tuple[st
     login saved for the box is what Windows uses."""
     if not winnet.reachable(host):
         raise winnet.NetError(winnet.ERROR_BAD_NETPATH)
+    if not password and winnet.credential_user(host) != username:
+        raise winnet.NetError(winnet.NEED_PASSWORD, host)  # never let Windows try this PC's own account
     if password and username:
         ipc = rf"\\{host}\IPC$"
         try:

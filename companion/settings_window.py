@@ -15,6 +15,7 @@ from tkinter import ttk
 import config
 import discover
 import keeper
+import studio
 import winnet
 from config import Config, Drive
 
@@ -32,6 +33,7 @@ class SettingsWindow:
         self.found: list[discover.Found] = []
         self.chosen: discover.Found | None = None
         self.surveyed = ""                # the address whose folders the rows show
+        self.network_login_checked = False  # Dodobe has checked the password and turned the network login on
         self.auto, self.box_name, self.via = cfg.auto, cfg.box_name, cfg.via
 
         self.win = w = tk.Toplevel(root)
@@ -264,12 +266,17 @@ class SettingsWindow:
             return
         if self.surveyed.lower() != new.host.lower() or not self.rows:
             # First the folders this login may open (and the dumpsite), then connect them.
-            self.run("Signing in and finding your network folders…", "surveyed",
-                     lambda: (new.host, keeper.survey(new.host, new.username, password)))
+            def survey():
+                if password:
+                    network_login_on(new, password)
+                return new.host, keeper.survey(new.host, new.username, password)
+            self.run("Signing in to Dodobe and finding your network folders…", "surveyed", survey)
             return
         old = self.cfg
 
         def work():
+            if password and not self.network_login_checked:
+                network_login_on(new, password)
             with self.lock:  # not while the tray app is checking the drives
                 config.save(new)
                 return new, keeper.apply(old, new, password)
@@ -303,6 +310,7 @@ class SettingsWindow:
         if kind == "searched":
             self.show_found(value)
         elif kind == "surveyed":
+            self.network_login_checked = True
             host, folders = value
             self.fill(folders, host)
             if not any(f.can_open for f in folders):
@@ -349,6 +357,20 @@ class SettingsWindow:
 def _describe(f: discover.Found) -> str:
     where = "this network" if f.kind == "lan" else "tailnet"
     return f"{f.name or 'Dodobe'} · {f.host} · {where}" + (" · not set up yet" if f.setup else "")
+
+
+def network_login_on(cfg: Config, password: str) -> None:
+    """Check the name and password with Dodobe itself and have it turn the network login on. Samba
+    knows a person only once Dodobe has done that (signing in to the studio with the password does it
+    too); before, the box treats the PC as a guest and Windows refuses (error 1272). If the studio
+    can't be reached, the folders are tried anyway: the network login may well be on already."""
+    try:
+        studio.turn_on_network_login(cfg.studio, cfg.username, password)
+    except studio.StudioError as exc:
+        if exc.kind != "unreachable":
+            raise
+        import logging
+        logging.getLogger("settings").warning("couldn't check the network login: %s", exc)
 
 
 def _saved_password(host: str, username: str) -> str | None:

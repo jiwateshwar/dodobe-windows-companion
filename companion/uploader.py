@@ -127,6 +127,8 @@ def _permanent(exc: OSError) -> str | None:
         return "Your Dodobe login isn't allowed to save in the dumpsite."
     if code in (39, 112) or exc.errno == errno.ENOSPC:
         return "Dodobe's dumpsite is full."
+    if code in (86, 1272, 1326, 1331):
+        return "Dodobe didn't accept the saved login. Open Settings and connect again, then Resume."
     if code == 17 or exc.errno == errno.EXDEV:
         return "The dumpsite's staging folder is on another disk than Drop here."
     return None

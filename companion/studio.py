@@ -16,7 +16,11 @@ AGENT = "dodobe-companion"
 
 
 class StudioError(Exception):
-    pass
+    """kind: "login" (Dodobe refused the name or password), "unreachable", or "other"."""
+
+    def __init__(self, message: str, kind: str = "other"):
+        super().__init__(message)
+        self.kind = kind
 
 
 class Studio:
@@ -41,7 +45,8 @@ class Studio:
             body = r.read(65536).decode("utf-8", "replace")
             return r.status, {k.lower(): v for k, v in r.getheaders()}, body
         except OSError as exc:
-            raise StudioError(f"Dodobe's studio can't be reached at {self.scheme}://{self.netloc} ({exc}).") from exc
+            raise StudioError(f"Dodobe's studio can't be reached at {self.scheme}://{self.netloc} ({exc}).",
+                              "unreachable") from exc
         finally:
             conn.close()
 
@@ -49,7 +54,7 @@ class Studio:
         status, headers, body = self._post("/login", {"username": username, "password": password,
                                                       "next": "/settings/system"})
         if status == 401:
-            raise StudioError("Dodobe didn't accept your name and password.")
+            raise StudioError("Dodobe didn't accept your name and password.", "login")
         if status == 429:
             raise StudioError("Too many sign-in attempts: Dodobe asks to wait 15 minutes.")
         if status == 403:
@@ -81,6 +86,34 @@ class Studio:
                 raise StudioError(f"Dodobe said: {error[0]}")
         raise StudioError(f"Dodobe didn't do it (HTTP {status}).")
 
+    def network_login(self, password: str) -> None:
+        """Turn on (or refresh) this person's network login, as Dodobe's Settings > Network folders
+        does: Dodobe hands Samba the password. Without it the box doesn't know the name at all, so
+        Samba treats the PC as a guest, which Windows refuses (error 1272)."""
+        status, headers, body = self._post("/account/network", {"password": password})
+        where = urlsplit(headers.get("location", ""))
+        query = parse_qs(where.query)
+        if status in (302, 303) and where.path == "/account/network":
+            if "done" in query:
+                return
+            error = (query.get("error") or [""])[0]
+            if error == "wrong":
+                raise StudioError("Dodobe didn't accept your password.", "login")
+            if error == "name":
+                raise StudioError("Your Dodobe name is too long for a network login (28 characters at most): "
+                                  "ask a Dodobe Admin to shorten it.")
+            raise StudioError(f"Dodobe couldn't turn on your network login: {error}")
+        if status in (302, 303) and where.path.startswith("/account/password"):
+            raise StudioError("Dodobe asks you to choose your own password first: sign in on its homepage, then "
+                              "connect again.")
+        if status == 403:
+            if "Cross-site request refused" in body:
+                raise StudioError("Dodobe's studio refused the request from this app.")
+            raise StudioError("Your Dodobe role (Viewer) has no network folders: ask a Dodobe Admin.")
+        if status == 404:
+            raise StudioError("This Dodobe account has no network login (the break-glass account never has one).")
+        raise StudioError(f"Dodobe couldn't turn on your network login (HTTP {status}).")
+
     def logout(self) -> None:
         if self.cookie:
             try:
@@ -95,5 +128,15 @@ def power(base: str, username: str, password: str, action: str) -> None:
     s.login(username, password)
     try:
         s.power(action)
+    finally:
+        s.logout()
+
+
+def turn_on_network_login(base: str, username: str, password: str) -> None:
+    """Check the name and password with Dodobe itself, and have it set up the network login for them."""
+    s = Studio(base)
+    s.login(username, password)
+    try:
+        s.network_login(password)
     finally:
         s.logout()

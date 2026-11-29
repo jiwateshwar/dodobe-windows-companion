@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlencode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion"))
 
@@ -225,9 +225,10 @@ def test_magic_packet():
 
 
 class FakeStudio(http.server.BaseHTTPRequestHandler):
-    """The studio's login, power and logout, with its cross-site refusal (webutil.same_origin)."""
+    """The studio's login, power, network login and logout, with its cross-site refusal (webutil.same_origin)."""
     calls: list = []
     role = "admin"
+    network = "done"   # what /account/network answers: done, wrong, name, a message, password, viewer, breakglass
 
     def log_message(self, *a):
         pass
@@ -249,6 +250,17 @@ class FakeStudio(http.server.BaseHTTPRequestHandler):
             if form.get("sure") != "1":
                 return self._send(303, "", {"Location": "/settings/system?error=Tick+the+box"})
             return self._send(200, "<h1>Restarting</h1>")
+        if self.path == "/account/network":
+            n = FakeStudio.network
+            if n == "viewer":
+                return self._send(403, "<p>Your role in Dodobe can't open this page.</p>")
+            if n == "breakglass":
+                return self._send(404, "")
+            if n == "password":
+                return self._send(303, "", {"Location": "/account/password"})
+            if n == "done" and form.get("password") == "right":
+                return self._send(303, "", {"Location": "/account/network?done=1"})
+            return self._send(303, "", {"Location": "/account/network?" + urlencode({"error": n if n != "done" else "wrong"})})
         if self.path == "/logout":
             return self._send(303, "", {"Location": "/login"})
         self._send(404, "")
@@ -288,6 +300,39 @@ def test_studio_power():
             assert "can't be reached" in str(exc)
     finally:
         server.shutdown()
+
+
+def test_turning_the_network_login_on():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeStudio)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{server.server_address[1]}"
+    try:
+        FakeStudio.calls.clear()
+        FakeStudio.network = "done"
+        studio.turn_on_network_login(base, "ana", "right")
+        assert [c[0] for c in FakeStudio.calls] == ["/login", "/account/network", "/logout"]
+        assert FakeStudio.calls[1][1] == {"password": "right"} and FakeStudio.calls[1][2] == "dodobe_session=abc"
+
+        def refused(password, words, kind):
+            try:
+                studio.turn_on_network_login(base, "ana", password)
+                raise AssertionError("no error")
+            except studio.StudioError as exc:
+                assert words in str(exc) and exc.kind == kind, (str(exc), exc.kind)
+        refused("wrong", "didn't accept your name and password", "login")   # the sign-in itself
+        for answer, words in (("name", "too long"), ("password", "choose your own password"),
+                              ("viewer", "Viewer"), ("breakglass", "break-glass"),
+                              ("The host agent isn't reachable", "couldn't turn on your network login: The host")):
+            FakeStudio.network = answer
+            refused("right", words, "other")
+        FakeStudio.network = "done"
+    finally:
+        server.shutdown()
+    try:
+        studio.turn_on_network_login("http://127.0.0.1:1", "ana", "right")
+        raise AssertionError("no error")
+    except studio.StudioError as exc:
+        assert exc.kind == "unreachable"
 
 
 if __name__ == "__main__":
