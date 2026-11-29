@@ -169,12 +169,14 @@ class StandIn(http.server.BaseHTTPRequestHandler):
         self.wfile.write(data)
 
 
-gateway = http.server.ThreadingHTTPServer(("0.0.0.0", 80), StandIn)
+gateway = http.server.ThreadingHTTPServer(("0.0.0.0", 0), StandIn)  # port 80 is reserved on the runner
+gateway_port = gateway.server_address[1]
 threading.Thread(target=gateway.serve_forever, daemon=True).start()
 own = discover.local_ipv4s()
 print("this PC on its networks:", own, flush=True)
 started = time.monotonic()
-found = discover.find(mac_of=lambda ip: (winnet.box_address(ip) or (None, None))[1], use_tailnet=False)
+found = discover.find(mac_of=lambda ip: (winnet.box_address(ip) or (None, None))[1], use_tailnet=False,
+                      port=gateway_port)
 print(f"found in {time.monotonic() - started:.1f} s:", found, flush=True)
 gateway.shutdown()
 mine = [f for f in found if f.ip in own]
