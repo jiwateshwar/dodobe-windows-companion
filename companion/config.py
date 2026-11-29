@@ -46,6 +46,7 @@ class Config:
     auto: bool = True                  # find the box by itself, and follow it to a better address
     box_name: str = ""                 # which box this is ("dodobe"), so following it never jumps to another
     via: str = ""                      # how it's reached: "lan", "tailnet" or "" (typed in)
+    auto_update: bool = True           # install new releases by itself (updater.py)
 
     @property
     def homepage(self) -> str:
@@ -122,7 +123,7 @@ def load(path: Path | None = None) -> Config:
                   username=str(raw.get("username") or ""), drives=drives,
                   dumpsite=str(raw.get("dumpsite") or DEFAULT_DUMPSITE), mac=str(raw.get("mac") or ""),
                   auto=bool(raw.get("auto", True)), box_name=str(raw.get("box_name") or ""),
-                  via=str(raw.get("via") or ""))
+                  via=str(raw.get("via") or ""), auto_update=bool(raw.get("auto_update", True)))
 
 
 def save(cfg: Config, path: Path | None = None) -> None:

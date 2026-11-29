@@ -17,12 +17,16 @@ Windows' Credential Manager, under the box's name.
 
     dodobe-companion.exe            run (one copy per sign-in)
     dodobe-companion.exe --forget   disconnect its drives and remove the saved login (the uninstaller)
+
+It updates itself: newer releases are downloaded, checked against their SHA-256, and installed while
+nothing is going on (updater.py). The installer starts it again with --after-update.
 """
 
 import logging
 import logging.handlers
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -39,15 +43,20 @@ import config  # noqa: E402
 import discover  # noqa: E402
 import keeper  # noqa: E402
 import studio  # noqa: E402
+import updater  # noqa: E402
 import uploader  # noqa: E402
 import winnet  # noqa: E402
 import wol  # noqa: E402
+from version import VERSION  # noqa: E402
 
 APP = "dodobeCompanion"
 TITLE = "dodobe companion"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 CHECK_OK, CHECK_TROUBLE = 60, 20  # seconds between checks: all well, something to fix
 LEARN_EVERY = 600                 # seconds between looks at the box's network card (for waking it)
+UPDATE_FIRST = int(os.environ.get("DODOBE_COMPANION_UPDATE_DELAY") or 120)  # seconds after starting
+UPDATE_EVERY = 6 * 3600           # seconds between looks for a new release
+UPDATE_IDLE_WAIT = 600            # seconds between tries while something is going on
 WAKE_WAIT = 300                   # seconds to watch for the box after sending a wake-up
 LOST_AFTER = 3                    # checks in a row without the box before looking for it elsewhere
 FOLLOW_EVERY = 120                # seconds between such looks while it stays lost
@@ -120,6 +129,7 @@ class App:
         self.learned_at = 0.0
         self.lost = 0                    # checks in a row without the box
         self.followed_at = 0.0
+        self.halt = threading.Event()    # quitting: wakes the update thread
         self.job_states: dict[str, str] = {}
         self.menu_at = 0.0
         self.uploader = uploader.Uploader(config.data_dir() / "uploads", online=lambda: winnet.reachable(self.cfg.host),
@@ -144,8 +154,10 @@ class App:
             item("Settings…", lambda: self.tasks.put(self.open_settings)),
             menu.SEPARATOR,
             item("Start with Windows", self.toggle_autostart, checked=lambda _i: start_with_windows()),
+            item("Update automatically", self.toggle_updates, checked=lambda _i: self.cfg.auto_update),
             item("Open log", lambda: os.startfile(config.data_dir() / "companion.log")),
             item("Quit", self.quit),
+            item(f"Version {VERSION}", None, enabled=False),
         ))
 
     # ---- the tray ------------------------------------------------------------------------------
@@ -218,8 +230,16 @@ class App:
         start_with_windows(not start_with_windows())
         self.icon.update_menu()
 
+    def toggle_updates(self) -> None:
+        with self.lock:
+            self.cfg.auto_update = not self.cfg.auto_update
+            config.save(self.cfg)
+        log.info("updating automatically: %s", "on" if self.cfg.auto_update else "off")
+        self.icon.update_menu()
+
     def quit(self) -> None:
         log.info("quitting")
+        self.halt.set()
         self.uploader.stop()
         self.stopping = True
         self.wake.set()
@@ -481,6 +501,70 @@ class App:
                     + (f"; {moved} upload{'s' if moved != 1 else ''} carry on there." if moved else "."))
 
 
+    # ---- updating itself ---------------------------------------------------------------------------
+
+    def update_loop(self) -> None:
+        if self.halt.wait(UPDATE_FIRST):
+            return
+        while not self.halt.is_set():
+            try:
+                delay = self.update_once()
+            except updater.UpdateError as exc:
+                log.warning("update: %s", exc)
+                delay = UPDATE_EVERY
+            except Exception:
+                log.exception("update failed")
+                delay = UPDATE_EVERY
+            if self.halt.wait(delay):
+                return
+
+    def update_once(self) -> float:
+        """Look for a newer release; download and check it; install it if nothing is going on.
+        Returns the seconds until the next look."""
+        if not (FROZEN and self.cfg.auto_update and updater.parse(VERSION) not in (None, (0, 0, 0))):
+            return UPDATE_EVERY
+        rel = updater.latest()
+        if not rel or not updater.newer(rel.version):
+            return UPDATE_EVERY
+        folder = config.data_dir()
+        state = updater.load_state(folder)
+        if not updater.may_try(state, rel.version):
+            return UPDATE_EVERY
+        setup = updater.download(rel, folder / "updates")
+        busy = self.busy_with()
+        if busy:
+            log.info("update %s is ready; waiting until %s", rel.version, busy)
+            return UPDATE_IDLE_WAIT
+        updater.save_state(folder, {"tried": rel.version, "at": time.time(), "from": VERSION})
+        log.info("installing %s (this is %s)", rel.version, VERSION)
+        self.notify(f"Updating to {rel.version}: the companion is back in a moment.")
+        command = updater.install_command(setup, sys.executable, folder / "update-install.log")
+        subprocess.Popen(command, creationflags=0x08000000 | 0x00000200, close_fds=True)  # no window; own group
+        time.sleep(1)
+        self.quit()
+        return UPDATE_EVERY
+
+    def busy_with(self) -> str:
+        """What an update must not interrupt, in words; "" when nothing is going on."""
+        if self.uploader.busy():
+            return "the uploads have finished"
+        if self.settings and self.settings.alive():
+            return "the settings window is closed"
+        if not self.lock.acquire(blocking=False):
+            return "the drives are checked"
+        self.lock.release()
+        return ""
+
+    def after_update(self) -> None:
+        state = updater.load_state(config.data_dir())
+        if state.get("tried") == VERSION:
+            log.info("updated from %s to %s", state.get("from"), VERSION)
+            self.notify(f"The companion was updated to {VERSION}.")
+        else:
+            log.warning("the update to %s didn't install; this is still %s (see update-install.log)",
+                        state.get("tried"), VERSION)
+
+
     # ---- the watcher ---------------------------------------------------------------------------
 
     def watch(self) -> None:
@@ -506,6 +590,9 @@ class App:
         def ready(icon):  # the icon exists now: show it, then start checking the drives
             icon.visible = True
             threading.Thread(target=self.watch, name="watch", daemon=True).start()
+            threading.Thread(target=self.update_loop, name="update", daemon=True).start()
+            if "--after-update" in sys.argv:
+                self.after_update()
         threading.Thread(target=self.icon.run, kwargs={"setup": ready}, name="tray", daemon=True).start()
         if not self.cfg.configured:
             self.tasks.put(self.open_settings)
@@ -532,6 +619,8 @@ def main() -> None:
         log.info("forgot the drives and the saved login")
         return
     if not winnet.single_instance(APP):
+        if "--after-update" in sys.argv:  # the updater's restart, with a copy already running: nothing to say
+            return
         alert("The dodobe companion is already running: it's in the notification area by the clock.")
         return
     try:

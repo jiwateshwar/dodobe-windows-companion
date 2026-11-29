@@ -11,6 +11,7 @@ A small tray app for the Windows PCs around a Dodobe box. It does these things:
    drop (below).
 5. **Restarts or shuts down the box** (Dodobe Admins only), and **wakes it up** with a wake-on-LAN
    packet.
+6. **Updates itself** from this repository's releases (below).
 
 ## How the drives survive a restart
 
@@ -77,6 +78,36 @@ For waking to work:
   sleeping one.
 - **The box must be on a network cable, on the same network as the PC.** Wi-Fi can't be woken this way,
   and routers don't pass the broadcast between networks.
+
+## Updating itself
+
+The companion keeps itself up to date, with nothing to click:
+
+- **When it looks:** two minutes after it starts, then every 6 hours, it asks GitHub for this
+  repository's latest release. The repository is public, so no token is needed.
+- **Download and checks:** if that release is newer than the running version, it downloads the
+  installer to `%LOCALAPPDATA%\dodobe-companion\updates`. The file is kept only if its **SHA-256
+  matches the digest GitHub records** for that release file, its size matches, and it's named like
+  the companion's installer for that version. Drafts and prereleases are ignored. Only https is used.
+- **When it installs:** only while nothing is going on, meaning no upload under way and no settings
+  window open. Otherwise it tries again every 10 minutes.
+- **How it installs:** it runs the installer silently. That's a per-user install, so there's no admin
+  prompt. It quits itself, then `cmd.exe` starts it again once the installer has finished. If the
+  install failed, the old version starts, since the installer leaves it in place. A notification
+  says "The companion was updated to …".
+- **No retry loop:** a version it tried but which didn't install isn't tried again for a day
+  (`update.json`). `update-install.log` has the installer's own log.
+- **Turning it off:** **Update automatically** in the tray menu. The menu also shows the running
+  version.
+
+Copies before v1.3.0 don't have this, so they need one manual install of v1.3.0 or later. A copy run
+from the source (`version.py` says `0.0.0`) never updates itself; the build writes the real version
+there.
+
+One caveat: the installer isn't code-signed. The checksum proves the download is the file published
+in the release, but anyone who can publish releases in this repository can push code to every PC
+running the companion. Keep the repository's write access to people you trust; signing the installer
+would close this gap.
 
 ## Using it: it sets itself up
 
@@ -170,12 +201,16 @@ companion/
   wol.py                 the wake-on-LAN magic packet
   discover.py            finding the box: mDNS, the PC's resolver, a /24 sweep, then Tailscale; the Dodobe check
   mdns.py                a small mDNS client (browse, resolve, reverse), plain sockets
+  updater.py             updating itself: the latest release, its SHA-256 checked, the silent install
+  version.py             the version (0.0.0 here; the build writes the release's)
   config.py              settings, validation, drive-letter suggestions (no Windows calls; tested anywhere)
   dodobe-companion.spec  PyInstaller          dodobe-companion.iss  Inno Setup
 tests/test_config.py        python3 tests/test_config.py
 tests/test_features.py      python3 tests/test_features.py (uploads with drops and damage, wake-up, a fake studio)
 tests/test_discovery.py     python3 tests/test_discovery.py (mDNS packets, the Dodobe check, local before tailnet,
                             the folder plan)
+tests/test_updates.py       python3 tests/test_updates.py (versions, checked downloads, releases it refuses)
+tests/fake_release_server.py  CI: a stand-in for GitHub's latest release, for the update test
 tests/windows_smb_test.py   Windows only (CI): maps a real SMB share, uploads to it with the share pulled
                             away mid-file, finds a stand-in box on the runner's network and sets itself
                             up from the login, then follows it to a new address

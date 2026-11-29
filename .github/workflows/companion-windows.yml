@@ -4,7 +4,8 @@
 #      network, its folders from the login, moving to a new address), against a real SMB share;
 #   2. the tray app frozen with PyInstaller, packaged with Inno Setup;
 #   3. the installer run silently: files, Start menu, start-at-sign-in entry, the app starting and
-#      staying up; then uninstalled silently, and checked that it all went.
+#      staying up; the app updating itself to a newer build from a stand-in releases server; then
+#      uninstalled silently, and checked that it all went.
 # A v* tag publishes the installer as a release of this (public) repository, which Dodobe's Downloads
 # page links to; every run also keeps it as an artifact.
 name: Companion installer (Windows)
@@ -35,7 +36,9 @@ jobs:
         run: |
           $v = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}".TrimStart("v") } else { "1.0.${{ github.run_number }}" }
           "COMPANION_APP_VERSION=$v" >> $env:GITHUB_ENV
-          Write-Host "version $v"
+          $n = $v.Split("."); $next = "$($n[0]).$($n[1]).$([int]$n[2] + 1)"  # for the update test only
+          "COMPANION_NEXT_VERSION=$next" >> $env:GITHUB_ENV
+          Write-Host "version $v (update test: $next)"
 
       - name: Test the settings, uploads, wake-up, studio and discovery logic
         run: |
@@ -45,6 +48,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "test_features failed" }
           python ..\tests\test_discovery.py
           if ($LASTEXITCODE -ne 0) { throw "test_discovery failed" }
+          python ..\tests\test_updates.py
+          if ($LASTEXITCODE -ne 0) { throw "test_updates failed" }
 
       - name: Test the drive mapping against a real SMB share
         run: |
@@ -62,6 +67,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install pyinstaller==6.11.1 -r requirements.txt
+          Set-Content version.py "VERSION = `"$env:COMPANION_APP_VERSION`"" -Encoding utf8NoBOM
           python -m PyInstaller --noconfirm --clean dodobe-companion.spec
           if (-not (Test-Path dist\dodobe-companion\dodobe-companion.exe)) { throw "PyInstaller made no exe" }
           if (-not (Test-Path dist\dodobe-companion\_internal\pystray\__init__.py)) { throw "pystray isn't kept as plain files" }
@@ -73,6 +79,17 @@ jobs:
           & $iscc /O"Output" dodobe-companion.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
           Get-ChildItem Output | Format-Table Name, Length
+
+      # A second installer, one version up, only for the update test (never published).
+      - name: Build a newer installer for the update test
+        env:
+          COMPANION_APP_VERSION: ${{ env.COMPANION_NEXT_VERSION }}
+        run: |
+          Set-Content version.py "VERSION = `"$env:COMPANION_APP_VERSION`"" -Encoding utf8NoBOM
+          python -m PyInstaller --noconfirm dodobe-companion.spec
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /O"OutputNext" dodobe-companion.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+          Get-ChildItem OutputNext | Format-Table Name, Length
 
       - name: Install, run and uninstall it
         run: |
@@ -104,6 +121,34 @@ jobs:
           Check ((Get-Process dodobe-companion -ErrorAction SilentlyContinue | Where-Object Id -eq $proc[0].Id)) "the first copy is still running"
           Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue  # its "already running" box waits for a click
 
+          # It updates itself: a stand-in releases server offers the next version.
+          Get-Process dodobe-companion -ErrorAction SilentlyContinue | Stop-Process -Force
+          $data = "$env:LOCALAPPDATA\dodobe-companion"
+          # Set up already (else its first-run settings window is open, and updates wait for it to close).
+          '{"host": "localhost", "username": "ci", "drives": [{"share": "Library", "letter": "R"}], "auto": false}' |
+            Set-Content "$data\config.json" -Encoding utf8NoBOM
+          $next = (Get-ChildItem OutputNext\*.exe | Select-Object -First 1).FullName
+          $server = Start-Process python -ArgumentList "..\tests\fake_release_server.py", "`"$next`"", "8765", $env:COMPANION_NEXT_VERSION -PassThru -WindowStyle Hidden
+          $env:DODOBE_COMPANION_UPDATE_URL = "http://127.0.0.1:8765/latest"
+          $env:DODOBE_COMPANION_UPDATE_DELAY = "5"
+          $old = Start-Process $exe -PassThru
+          $deadline = (Get-Date).AddSeconds(150)
+          while ((Get-Date) -lt $deadline -and -not (Select-String -Path $log -Pattern "updated from" -Quiet)) { Start-Sleep 3 }
+          Select-String -Path $log -Pattern "update|installing|starting" | ForEach-Object { Write-Host "  $($_.Line)" }
+          if (Test-Path "$data\update-install.log") { Get-Content "$data\update-install.log" -Tail 5 }
+          Check (Select-String -Path $log -Pattern "installing $env:COMPANION_NEXT_VERSION \(this is $env:COMPANION_APP_VERSION\)" -Quiet) "it downloads and installs $env:COMPANION_NEXT_VERSION by itself"
+          Check (Select-String -Path $log -Pattern "updated from $env:COMPANION_APP_VERSION to $env:COMPANION_NEXT_VERSION" -Quiet) "it starts again as $env:COMPANION_NEXT_VERSION"
+          $now = Get-Process dodobe-companion -ErrorAction SilentlyContinue
+          Check ($now -and -not ($now | Where-Object Id -eq $old.Id)) "the new version is running (the old one quit)"
+          $uninst = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{0669BB8B-FD02-450F-AA02-9DB3B2A6AFE3}_is1"
+          Check ((Get-ItemProperty $uninst).DisplayVersion -eq $env:COMPANION_NEXT_VERSION) "Windows lists $env:COMPANION_NEXT_VERSION as installed"
+          Check (-not (Select-String -Path $log -Pattern "Traceback" -Quiet)) "no errors in the log"
+          Start-Sleep 12  # the new copy looks again: the same version isn't newer, so nothing happens
+          Check (@(Select-String -Path $log -Pattern "installing $env:COMPANION_NEXT_VERSION").Count -eq 1) "it doesn't install the same version twice"
+          Get-Process dodobe-companion -ErrorAction SilentlyContinue | Stop-Process -Force
+          Stop-Process -Id $server.Id -Force
+          Remove-Item Env:DODOBE_COMPANION_UPDATE_URL, Env:DODOBE_COMPANION_UPDATE_DELAY
+
           $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
           Check ($p.ExitCode -eq 0) "installing over it (an update) works"
           Check (Test-Path $exe) "still installed after the update"
@@ -120,6 +165,7 @@ jobs:
         if: always()
         run: |
           if (Test-Path install.log) { Get-Content install.log -Tail 40 }
+          if (Test-Path "$env:LOCALAPPDATA\dodobe-companion\update-install.log") { Get-Content "$env:LOCALAPPDATA\dodobe-companion\update-install.log" -Tail 40 }
           if (Test-Path "$env:LOCALAPPDATA\dodobe-companion\companion.log") { Get-Content "$env:LOCALAPPDATA\dodobe-companion\companion.log" }
 
       - name: Publish the release (v* tags)
@@ -130,7 +176,7 @@ jobs:
           $setup = (Get-ChildItem Output\*.exe | Select-Object -First 1).FullName
           gh release create "${{ github.ref_name }}" "$setup" --repo "${{ github.repository }}" `
             --title "dodobe companion ${{ github.ref_name }}" `
-            --notes "Windows installer for the dodobe companion tray app (Windows 10/11, x64; no admin rights needed). Run it, enter your Dodobe name and password, press Find folders, and tick the network folders to keep as drives. Built and tested by this run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+            --notes "Windows installer for the dodobe companion tray app (Windows 10/11, x64; no admin rights needed). Run it, enter your Dodobe name and password, and press Connect: it finds the box and sets up the rest. From this version on it updates itself. Built and tested by this run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
 
       # Also kept as the run's artifact for 30 days (best effort: the account's artifact storage can be full).
       - uses: actions/upload-artifact@v5

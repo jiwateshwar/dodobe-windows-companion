@@ -247,7 +247,7 @@ class SettingsWindow:
                       username=self.user.get().strip().lower(), drives=drives,
                       dumpsite=self.dumpsite.get().strip() or config.DEFAULT_DUMPSITE,
                       mac=config.normal_mac(self.mac.get()) or self.mac.get().strip(),
-                      auto=self.auto, box_name=self.box_name, via=self.via)
+                      auto=self.auto, box_name=self.box_name, via=self.via, auto_update=self.cfg.auto_update)
 
     def save(self) -> None:
         new = self.read()
